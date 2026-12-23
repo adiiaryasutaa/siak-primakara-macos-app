@@ -5,14 +5,48 @@ mod presence;
 mod schedule;
 mod window;
 
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, RunEvent, Runtime};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_window_state::StateFlags;
+
+/// Passed by the login item, so starting with macOS does not open a window.
+const HIDDEN_ARG: &str = "--hidden";
+
+struct LaunchAtLogin<R: Runtime>(CheckMenuItem<R>);
+
+fn toggle_launch_at_login<R: Runtime>(app: &AppHandle<R>) {
+    let autostart = app.autolaunch();
+    let result = match autostart.is_enabled() {
+        Ok(true) => autostart.disable(),
+        Ok(false) => autostart.enable(),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        eprintln!("launch at login: {e}");
+    }
+    sync_launch_at_login(app);
+}
+
+/// Shows what macOS actually has, not what was clicked.
+fn sync_launch_at_login<R: Runtime>(app: &AppHandle<R>) {
+    let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let _ = app.state::<LaunchAtLogin<R>>().0.set_checked(enabled);
+}
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, label: &str, key: &str| {
         MenuItem::with_id(app, id, label, true, Some(key))
     };
+    let launch = CheckMenuItem::with_id(
+        app,
+        "launch-at-login",
+        "Launch at Login",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    app.manage(LaunchAtLogin(launch.clone()));
     let app_menu = Submenu::with_items(
         app,
         "SISKA",
@@ -20,6 +54,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &PredefinedMenuItem::about(app, None, None)?,
             &item("settings", "Settings…", "CmdOrCtrl+,")?,
+            &launch,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::quit(app, None)?,
@@ -71,6 +106,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 fn on_menu<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().as_ref() {
         "settings" => login::open_settings(app),
+        "launch-at-login" => toggle_launch_at_login(app),
         "open" => window::show_main(app),
         "refresh" => schedule::request_refresh(app),
         "quit" => app.exit(0),
@@ -88,6 +124,10 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN_ARG]),
+        ))
         .plugin(tauri_plugin_notification::init())
         .manage(window::Zoom::default())
         .manage(schedule::Refresh::default())
@@ -103,7 +143,9 @@ fn main() {
         .on_menu_event(on_menu)
         .setup(|app| {
             let handle = app.handle();
-            window::open_main(handle)?;
+            let hidden = std::env::args().any(|a| a == HIDDEN_ARG);
+            window::open_main(handle, !hidden)?;
+            sync_launch_at_login(handle);
             login::watch(handle.clone());
             schedule::start(handle)?;
             presence::start(handle.clone());

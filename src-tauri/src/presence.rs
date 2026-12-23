@@ -57,18 +57,20 @@ pub async fn save_discord_app_id<R: Runtime>(
 fn section(url: &Url) -> &'static str {
     let mut parts = url.path().trim_matches('/').split('/');
     if parts.next() != Some("mahasiswa") {
-        return "Browsing SISKA";
+        return "Membuka SISKA";
     }
     match parts.next().unwrap_or_default() {
-        "dashboard" => "On the dashboard",
-        "krs" | "semester-pendek" => "Planning courses",
-        "kehadiran" | "presensi-qr" => "Checking attendance",
-        "jadwal-semester" | "jadwal-minggu" => "Checking the schedule",
-        "skripsi" | "karya-terapan" | "tugas-akhir" => "Working on a final project",
-        "kurikulum-mahasiswa" => "Reading the curriculum",
-        "pengumuman" => "Reading announcements",
-        "kalender-akademik" => "Checking the academic calendar",
-        _ => "Browsing SISKA",
+        "dashboard" => "Melihat Dashboard",
+        "krs" | "semester-pendek" => "Menyusun KRS",
+        "kehadiran" | "presensi-qr" => "Mengecek kehadiran",
+        "jadwal-semester" | "jadwal-minggu" => "Melihat jadwal",
+        "tugas-akhir" => "Mengerjakan tugas akhir",
+        "skripsi" => "Mengerjakan skripsi",
+        "karya-terapan" => "Mengerjakan karya terapan",
+        "kurikulum-mahasiswa" => "Melihat kurikulum",
+        "pengumuman" => "Membaca pengumuman",
+        "kalender-akademik" => "Melihat kalender akademik",
+        _ => "Membuka SISKA",
     }
 }
 
@@ -84,7 +86,7 @@ struct Shown {
 fn describe(class: Option<Ongoing>, page: Option<&'static str>) -> Option<Shown> {
     match class {
         Some(c) => Some(Shown {
-            details: "In class".into(),
+            details: "Sedang kuliah".into(),
             state: Some(c.name),
             times: Some((c.start_ms, c.end_ms)),
         }),
@@ -183,9 +185,9 @@ mod tests {
     #[test]
     fn private_pages_are_not_named() {
         for p in ["/mahasiswa/khs", "/mahasiswa/transkrip", "/mahasiswa/nilai", "/mahasiswa/tagihan", "/mahasiswa/data-mahasiswa", "/login"] {
-            assert_eq!(at(p), "Browsing SISKA", "{p}");
+            assert_eq!(at(p), "Membuka SISKA", "{p}");
         }
-        assert_eq!(at("/mahasiswa/krs"), "Planning courses");
+        assert_eq!(at("/mahasiswa/krs"), "Menyusun KRS");
     }
 
     #[test]
@@ -195,7 +197,7 @@ mod tests {
             start_ms: 1,
             end_ms: 2,
         };
-        let shown = describe(Some(class), Some("On the dashboard")).unwrap();
+        let shown = describe(Some(class), Some("Melihat dasbor")).unwrap();
         assert_eq!(shown.state.as_deref(), Some("Basis Data (A)"));
         assert_eq!(describe(None, None), None);
     }

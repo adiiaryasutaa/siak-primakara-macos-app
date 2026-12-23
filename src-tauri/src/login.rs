@@ -157,6 +157,7 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
     thread::spawn(move || {
         let mut attempts = Attempts::default();
         let mut was_signed_in = false;
+        let mut login_polls: u8 = 0;
         loop {
             thread::sleep(Duration::from_secs(1));
             let Some(window) = app.get_webview_window(MAIN) else {
@@ -171,6 +172,25 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
                 crate::schedule::request_refresh(&app);
             }
             was_signed_in = signed_in;
+
+            // Session expiry and logout both end on /login; only a logout the
+            // user clicked should forget today's schedule.
+            login_polls = if is_login_page(&url) {
+                login_polls.saturating_add(1)
+            } else {
+                0
+            };
+            if login_polls == 2 {
+                let handle = app.clone();
+                let _ = window.eval_with_callback(
+                    "sessionStorage.getItem('siskaLoggedOut')",
+                    move |value| {
+                        if value == "\"1\"" {
+                            crate::schedule::clear(&handle);
+                        }
+                    },
+                );
+            }
 
             if attempts.observe(&url) {
                 match load() {

@@ -15,6 +15,7 @@ use crate::window::{MAIN, SITE};
 
 const TRAY: &str = "today";
 const FETCH_EVERY: Duration = Duration::from_secs(30 * 60);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 const REMIND_BEFORE_MINUTES: i64 = 15;
 
 // Response shape of GET /mahasiswa/dashboard/jadwal, as read by the site's own
@@ -151,12 +152,54 @@ pub fn ongoing<R: Runtime>(app: &AppHandle<R>) -> Option<Ongoing> {
     classes.iter().find_map(|c| in_progress(c, *date, now))
 }
 
-fn fetch<R: Runtime>(app: &AppHandle<R>, date: NaiveDate) -> Result<Vec<Class>, String> {
-    let window = app.get_webview_window(MAIN).ok_or("no window")?;
+#[derive(Debug, PartialEq)]
+enum FetchError {
+    /// Waiting for the user to sign in; retrying soon would not help.
+    SignedOut,
+    Other(String),
+}
+
+/// The last successful schedule, kept while later fetches fail.
+#[derive(Debug, Clone, PartialEq)]
+struct Day {
+    date: NaiveDate,
+    classes: Vec<Class>,
+    stale: bool,
+}
+
+/// A failed fetch must not throw away what is already known about today: the
+/// session expires long before the last class. Yesterday's list is dropped.
+fn merge(
+    previous: Option<Day>,
+    today: NaiveDate,
+    result: Result<Vec<Class>, FetchError>,
+) -> Option<Day> {
+    match result {
+        Ok(classes) => Some(Day {
+            date: today,
+            classes,
+            stale: false,
+        }),
+        Err(_) => previous
+            .filter(|d| d.date == today)
+            .map(|d| Day { stale: true, ..d }),
+    }
+}
+
+fn next_fetch_after(result: &Result<Vec<Class>, FetchError>) -> Duration {
+    match result {
+        Err(FetchError::Other(_)) => RETRY_AFTER,
+        _ => FETCH_EVERY,
+    }
+}
+
+fn fetch<R: Runtime>(app: &AppHandle<R>, date: NaiveDate) -> Result<Vec<Class>, FetchError> {
+    let other = |e: String| FetchError::Other(e);
+    let window = app.get_webview_window(MAIN).ok_or_else(|| other("no window".into()))?;
     let site: Url = SITE.parse().expect("valid url");
     let cookies = window
         .cookies_for_url(site)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| other(e.to_string()))?
         .iter()
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect::<Vec<_>>()
@@ -167,33 +210,53 @@ fn fetch<R: Runtime>(app: &AppHandle<R>, date: NaiveDate) -> Result<Vec<Class>, 
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| other(e.to_string()))?
         .get(format!("{SITE}/mahasiswa/dashboard/jadwal?date={date}"))
         .header("Cookie", cookies)
         .header("Accept", "application/json")
         .header("X-Requested-With", "XMLHttpRequest")
         .header("User-Agent", "Mozilla/5.0 (Macintosh) SISKA-Desktop")
         .send()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| other(e.to_string()))?;
 
-    if !response.status().is_success() {
-        return Err(format!("status {}", response.status()));
+    let status = response.status();
+    // Redirect to login, unauthorized, or expired CSRF session.
+    if status.is_redirection() || matches!(status.as_u16(), 401 | 403 | 419) {
+        return Err(FetchError::SignedOut);
     }
-    let body = response.text().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(other(format!("status {status}")));
+    }
+    let body = response.text().map_err(|e| other(e.to_string()))?;
     // Do not include the body in the error: it holds personal data.
-    parse(&body).map_err(|_| "unexpected response".to_string())
+    parse(&body).map_err(|_| other("unexpected response".into()))
+}
+
+fn menu_lines(day: Option<&Day>, fetched: bool) -> Vec<String> {
+    let Some(day) = day else {
+        return vec![if fetched {
+            "Open SISKA to refresh".into()
+        } else {
+            "Loading schedule…".into()
+        }];
+    };
+    let mut lines: Vec<String> = if day.classes.is_empty() {
+        vec!["No classes today".into()]
+    } else {
+        day.classes.iter().map(label).collect()
+    };
+    if day.stale {
+        lines.push("Not up to date · open SISKA to refresh".into());
+    }
+    lines
 }
 
 fn tray_menu<R: Runtime>(
     app: &AppHandle<R>,
-    state: Option<&Result<Vec<Class>, String>>,
+    day: Option<&Day>,
+    fetched: bool,
 ) -> tauri::Result<Menu<R>> {
-    let lines: Vec<String> = match state {
-        None => vec!["Loading schedule…".into()],
-        Some(Err(_)) => vec!["Open SISKA to refresh".into()],
-        Some(Ok(c)) if c.is_empty() => vec!["No classes today".into()],
-        Some(Ok(c)) => c.iter().map(label).collect(),
-    };
+    let lines = menu_lines(day, fetched);
     let menu = Menu::new(app)?;
     for (i, line) in lines.iter().enumerate() {
         menu.append(&MenuItem::with_id(app, format!("class-{i}"), line, false, None::<&str>)?)?;
@@ -206,20 +269,43 @@ fn tray_menu<R: Runtime>(
 }
 
 #[derive(Default)]
-pub struct Refresh(Mutex<Option<Sender<()>>>);
+pub struct Refresh(Mutex<Option<Sender<Request>>>);
 
-pub fn request_refresh<R: Runtime>(app: &AppHandle<R>) {
+enum Request {
+    Fetch,
+    /// Forget the schedule after a manual logout.
+    Clear,
+}
+
+fn request<R: Runtime>(app: &AppHandle<R>, request: Request) {
     if let Ok(sender) = app.state::<Refresh>().0.lock() {
         if let Some(sender) = sender.as_ref() {
-            let _ = sender.send(());
+            let _ = sender.send(request);
         }
+    }
+}
+
+pub fn request_refresh<R: Runtime>(app: &AppHandle<R>) {
+    request(app, Request::Fetch);
+}
+
+pub fn clear<R: Runtime>(app: &AppHandle<R>) {
+    request(app, Request::Clear);
+}
+
+fn publish<R: Runtime>(app: &AppHandle<R>, day: Option<&Day>) {
+    if let Ok(mut shared) = app.state::<Today>().0.lock() {
+        *shared = day.map(|d| (d.date, d.classes.clone()));
+    }
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY), tray_menu(app, day, true)) {
+        let _ = tray.set_menu(Some(menu));
     }
 }
 
 pub fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
         .icon_templated(tauri::include_image!("icons/tray.png"))
-        .menu(&tray_menu(app, None)?)
+        .menu(&tray_menu(app, None, false)?)
         .build(app)?;
 
     let (sender, requests) = mpsc::channel();
@@ -229,14 +315,19 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let app = app.clone();
     thread::spawn(move || {
-        let mut state: Option<Result<Vec<Class>, String>> = None;
-        let mut fetched: Option<(Instant, NaiveDate)> = None;
+        let mut day: Option<Day> = None;
+        let mut next: Option<(Instant, NaiveDate)> = None;
         let mut reminded: HashSet<(NaiveDate, String)> = HashSet::new();
         // Give the first page load time to set up the session.
         let mut wait = Duration::from_secs(10);
         loop {
             let asked = match requests.recv_timeout(wait) {
-                Ok(()) => true,
+                Ok(Request::Fetch) => true,
+                Ok(Request::Clear) => {
+                    day = None;
+                    publish(&app, None);
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
@@ -244,25 +335,22 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
             let now = Utc::now().with_timezone(&wita());
             let today = now.date_naive();
-            let stale = fetched.is_none_or(|(at, day)| day != today || at.elapsed() >= FETCH_EVERY);
-            if asked || stale {
+            let due_for_fetch =
+                next.is_none_or(|(at, date)| date != today || Instant::now() >= at);
+            if asked || due_for_fetch {
                 let result = fetch(&app, today);
                 if let Err(e) = &result {
-                    eprintln!("schedule: {e}");
+                    eprintln!("schedule: {e:?}");
                 }
-                if let (Some(tray), Ok(menu)) =
-                    (app.tray_by_id(TRAY), tray_menu(&app, Some(&result)))
-                {
-                    let _ = tray.set_menu(Some(menu));
-                }
-                if let Ok(mut shared) = app.state::<Today>().0.lock() {
-                    *shared = result.as_ref().ok().map(|c| (today, c.clone()));
-                }
-                state = Some(result);
-                fetched = Some((Instant::now(), today));
+                next = Some((Instant::now() + next_fetch_after(&result), today));
+                day = merge(day.take(), today, result);
+                publish(&app, day.as_ref());
             }
 
-            let Some(Ok(classes)) = &state else { continue };
+            let Some(current) = day.as_ref().filter(|d| d.date == today) else {
+                continue;
+            };
+            let classes = &current.classes;
             for class in classes.iter().filter(|c| due(c, today, now)) {
                 if reminded.insert((today, class.id.clone())) {
                     if let Err(e) = app
@@ -300,6 +388,25 @@ mod tests {
         let classes = parse(SAMPLE).unwrap();
         assert_eq!(label(&classes[0]), "08:00–09:40  Basis Data (A) · R.201");
         assert_eq!(label(&classes[1]), "13:00–14:40  Kelas");
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_todays_classes_only() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let fresh = merge(None, day, Ok(parse(SAMPLE).unwrap()));
+        let stale = merge(fresh.clone(), day, Err(FetchError::SignedOut)).unwrap();
+        assert!(stale.stale);
+        assert_eq!(stale.classes.len(), 2);
+        assert_eq!(menu_lines(Some(&stale), true).len(), 3);
+        let tomorrow = day.succ_opt().unwrap();
+        assert_eq!(merge(fresh, tomorrow, Err(FetchError::SignedOut)), None);
+    }
+
+    #[test]
+    fn only_temporary_failures_retry_soon() {
+        assert_eq!(next_fetch_after(&Err(FetchError::Other("x".into()))), RETRY_AFTER);
+        assert_eq!(next_fetch_after(&Err(FetchError::SignedOut)), FETCH_EVERY);
+        assert_eq!(next_fetch_after(&Ok(vec![])), FETCH_EVERY);
     }
 
     #[test]

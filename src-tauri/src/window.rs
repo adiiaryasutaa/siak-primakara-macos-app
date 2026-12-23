@@ -136,12 +136,13 @@ fn configure<'a, R: Runtime>(
         })
 }
 
-pub fn open_main<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn open_main<R: Runtime>(app: &AppHandle<R>, visible: bool) -> tauri::Result<()> {
     let url = WebviewUrl::External(HOME.parse().expect("valid url"));
     let window = configure(app, WebviewWindowBuilder::new(app, MAIN, url))
         .title("SISKA")
         .inner_size(1280.0, 820.0)
         .min_inner_size(420.0, 500.0)
+        .visible(visible)
         .build()?;
 
     // Closing hides the window so class reminders keep running.
