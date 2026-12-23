@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px -apple-system, sans-serif; margin: 24px; }
+  label { display: block; margin-bottom: 12px; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px; }
+  button { font: inherit; margin-right: 8px; }
+  p { color: gray; }
+</style>
+</head>
+<body>
+  <p>Saved in macOS Keychain and used to sign in again when the session expires. Not for Primakara SSO.</p>
+  <form id="form">
+    <label>Email<input id="email" type="email" required autocomplete="off"></label>
+    <label>Password<input id="password" type="password" required autocomplete="off"></label>
+    <button type="submit">Save</button>
+    <button type="button" id="delete">Remove saved login</button>
+  </form>
+  <p id="status"></p>
+  <hr>
+  <form id="discord-form">
+    <p>Discord status. Others see the class you are in, or which part of SISKA is open. Leave empty to turn off.</p>
+    <label>Discord Application ID<input id="discord-id" inputmode="numeric" autocomplete="off"></label>
+    <button type="submit">Save</button>
+  </form>
+  <p id="discord-status"></p>
+  <script src="settings.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "identifier": "settings",
+  "description": "Only the bundled settings page may talk to Rust. The SISKA site gets no IPC access.",
+  "windows": ["settings"],
+  "permissions": ["core:default"]
+}
