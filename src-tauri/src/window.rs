@@ -58,6 +58,16 @@ pub fn route(url: &Url) -> Route {
     }
 }
 
+/// A full page load of the logout route, from any window.
+fn is_logout(url: &Url) -> bool {
+    route(url) == Route::Inside
+        && matches!(
+            url.host_str(),
+            Some("siak.primakara.ac.id" | "siska.primakara.ac.id")
+        )
+        && url.path().trim_end_matches('/') == "/logout"
+}
+
 fn open_outside<R: Runtime>(app: &AppHandle<R>, url: &Url) {
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
         eprintln!("could not open link: {e}");
@@ -76,13 +86,18 @@ fn configure<'a, R: Runtime>(
 
     builder
         .initialization_script(LOGOUT_MARKER)
-        .on_navigation(move |url| match route(url) {
-            Route::Inside => true,
-            Route::Outside => {
-                open_outside(&nav_app, url);
-                false
+        .on_navigation(move |url| {
+            if is_logout(url) {
+                crate::schedule::clear(&nav_app);
             }
-            Route::Block => false,
+            match route(url) {
+                Route::Inside => true,
+                Route::Outside => {
+                    open_outside(&nav_app, url);
+                    false
+                }
+                Route::Block => false,
+            }
         })
         .on_new_window(move |url, features| match route(&url) {
             // Reusing the opener's configuration keeps the session and the POST body
@@ -252,6 +267,15 @@ mod tests {
     fn unknown_schemes_are_blocked() {
         assert_eq!(r("file:///etc/passwd"), Route::Block);
         assert_eq!(r("javascript:alert(1)"), Route::Block);
+    }
+
+    #[test]
+    fn logout_is_recognised_only_on_the_portal() {
+        let logout = |u: &str| is_logout(&u.parse().unwrap());
+        assert!(logout("https://siak.primakara.ac.id/logout"));
+        assert!(logout("https://siska.primakara.ac.id/logout/"));
+        assert!(!logout("https://evil.com/logout"));
+        assert!(!logout("https://siak.primakara.ac.id/mahasiswa/dashboard"));
     }
 
     #[test]

@@ -158,6 +158,7 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
         let mut attempts = Attempts::default();
         let mut was_signed_in = false;
         let mut login_polls: u8 = 0;
+        let mut saw_login = false;
         loop {
             thread::sleep(Duration::from_secs(1));
             let Some(window) = app.get_webview_window(MAIN) else {
@@ -169,6 +170,12 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
             if signed_in && !was_signed_in {
                 // A manual login ends the "logged out on purpose" state.
                 let _ = window.eval("sessionStorage.removeItem('siskaLoggedOut')");
+                // Whoever just signed in may be a different account, so the old
+                // schedule must not survive a failed refresh.
+                if saw_login {
+                    crate::schedule::clear(&app);
+                    saw_login = false;
+                }
                 crate::schedule::request_refresh(&app);
             }
             was_signed_in = signed_in;
@@ -180,6 +187,7 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
             } else {
                 0
             };
+            saw_login |= login_polls > 0;
             if login_polls == 2 {
                 let handle = app.clone();
                 let _ = window.eval_with_callback(
